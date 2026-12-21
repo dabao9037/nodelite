@@ -146,7 +146,7 @@ bash scripts/build-native-release-container.sh amd64
 
 ## Tsubasa + REALITY 叠加
 
-第四个协议（协议列表最后一项），为丢包严重的线路设计：客户端先连 Tsubasa 隧道（服务端 UDP 15300-15307，FEC 纠错 + obfs + streams），再在隧道内走一遍 VLESS+REALITY。内层 REALITY 入站只监听隧道网关地址 `10.9.0.1`，不直接暴露在公网；出口、流量统计、到期与流量上限都沿用 Xray 的现有机制。
+第四个协议（协议列表最后一项），为丢包严重的线路设计：客户端先连 Tsubasa 隧道（服务端 UDP 15300-15307，FEC 纠错 + streams + look quic 伪装：会话以 Chrome 的 QUIC 握手开场、探测流量被转给真站 www.google.com 应答，可用环境变量 TSUBASA_LOOK_SITE 换站），再在隧道内走一遍 VLESS+REALITY。内层 REALITY 入站只监听隧道网关地址 `10.9.0.1`，不直接暴露在公网；出口、流量统计、到期与流量上限都沿用 Xray 的现有机制。
 
 - 服务端是一个 `tsubasa-tun` 网关（`nodelite-tsubasa.service`）服务全部叠加节点，每节点一个独立密码和一个隧道地址（`10.9.0.2` 起，最多 64 个）。配置由面板生成在 `/opt/nodelite/tsubasa/`（`exit.toml` / `peers.toml`），节点增删改时自动重写，内容有变化才重启网关。没有叠加节点时该服务保持静默。
 - 客户端：桌面用 yamabiko（节点卡片里有现成的 yamabiko.toml 配置片段，复制即可），安卓可用 TsuXray；iOS 目前没有 Tsubasa 客户端。节点分享链接指向隧道地址，必须先连上隧道再使用。

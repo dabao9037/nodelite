@@ -57,6 +57,10 @@ TSUBASA_TUN_ADDR = "10.9.0.1"
 TSUBASA_TUN_CIDR = "10.9.0.1/24"
 TSUBASA_LISTEN = ":15300-15307"
 TSUBASA_CLIENT_PORT = 15300
+# look quic 伪装（代替 obfs，两端必须一致）：会话以 Chrome 的 QUIC 握手开场，
+# 探测网关端口的陌生流量被转给 look-site 的真站应答。
+TSUBASA_LOOK_SITE = os.getenv("TSUBASA_LOOK_SITE", "www.google.com:443")
+TSUBASA_LOOK_NAME = TSUBASA_LOOK_SITE.rsplit(":", 1)[0]
 TSUBASA_MAX_CLIENTS = 64
 NETGUARD_REQUIRED = os.getenv("NETGUARD_REQUIRED", "1") != "0"
 ADMIN_USER = os.getenv("ADMIN_USER", "admin")
@@ -1117,7 +1121,8 @@ def render_tsubasa_exit() -> str:
         f'tun-addr = "{TSUBASA_TUN_CIDR}"\n'
         "streams = true\n"
         "fec = true\n"
-        "obfs = true\n"
+        'look = "quic"\n'
+        f'look-site = "{TSUBASA_LOOK_SITE}"\n'
         "multi = true\n"
         f'peers = "{TSUBASA_PEERS_PATH}"\n'
     )
@@ -1611,11 +1616,10 @@ def tsubasa_client_info(row, host: str | None = None) -> dict:
         f'password = "{password}"\n'
         f'exits = ["nodelite={server}:{TSUBASA_CLIENT_PORT}"]\n'
         f'tun-addr = "{tun_ip}/24"\n'
+        'look = "quic"\n'
+        f'look-name = "{TSUBASA_LOOK_NAME}"\n'
         "\n"
         "[fec]\n"
-        "enabled = true\n"
-        "\n"
-        "[obfs]\n"
         "enabled = true\n"
     )
     return {
@@ -1623,6 +1627,7 @@ def tsubasa_client_info(row, host: str | None = None) -> dict:
         "tun_ip": tun_ip,
         "server": server,
         "listen_port": TSUBASA_CLIENT_PORT,
+        "look_site": TSUBASA_LOOK_SITE,
         "yamabiko": snippet,
     }
 

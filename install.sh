@@ -788,7 +788,9 @@ validate_release_compatibility() {
   local release_dir="$1" expected_arch="$2" package_arch required_glibc host_glibc highest
   package_arch="$(cat "$release_dir/ARCH" 2>/dev/null || true)"
   [[ "$package_arch" == "$expected_arch" ]] || die "发行包架构不匹配：需要 ${expected_arch}，实际 ${package_arch:-未知}"
-  for item in bin/nodelite-panel bin/nodelite-gateway bin/nodelite-netguard bin/xray bin/tsubasa-tun; do
+  # bin/tsubasa-tun 不进必备清单（与内置 dnsmasq 同例）：旧发行包没有它，
+  # 校验要放行；面板在缺失时会明确提示叠加协议不可用，新包由构建脚本保证带它。
+  for item in bin/nodelite-panel bin/nodelite-gateway bin/nodelite-netguard bin/xray; do
     [[ -x "$release_dir/$item" ]] || die "发行包缺少可执行文件：$item"
   done
   required_glibc="$(cat "$release_dir/GLIBC_MAX" 2>/dev/null || true)"

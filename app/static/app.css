@@ -268,3 +268,4 @@ footer { border-top: 1px solid var(--line); padding: 25px 0 40px; color: var(--m
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; }
 }
+.tsubasa-snippet { overflow-x: auto; padding: 10px 12px; border: 1px solid var(--line, #ddd); border-radius: 8px; font-size: 12px; line-height: 1.5; white-space: pre; }

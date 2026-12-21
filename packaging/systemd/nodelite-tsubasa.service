@@ -1,0 +1,32 @@
+[Unit]
+Description=NodeLite Tsubasa gateway (layered transport for Tsubasa + REALITY nodes)
+# 只在面板已经生成配置后才启动：没有叠加节点的机器上这个服务保持静默，
+# 不进 install.sh 的 SERVICES 必活清单（wait_healthy 不检查它）。
+ConditionPathExists=/opt/nodelite/tsubasa/exit.toml
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+StartLimitInterval=60
+StartLimitBurst=20
+Type=exec
+User=root
+Group=root
+ExecStart=/opt/nodelite/bin/tsubasa-tun -config /opt/nodelite/tsubasa/exit.toml
+Restart=on-failure
+RestartSec=5
+# 退出时 tsubasa 要拆 TUN 设备并还原它设置的路由，给它留足时间。
+KillSignal=SIGTERM
+TimeoutStopSec=20
+LimitNOFILE=1048576
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+DeviceAllow=/dev/net/tun rw
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

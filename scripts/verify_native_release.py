@@ -61,7 +61,7 @@ for marker in (
 ):
     assert marker in backend, marker
 html_protocols = re.findall(r'<button class="protocol(?: active)?"[^>]+data-proto="([^"]+)"', page)
-assert html_protocols == ["vless", "shadowsocks", "socks"], html_protocols
+assert html_protocols == ["vless", "shadowsocks", "socks", "tsubasa"], html_protocols
 assert re.findall(r'<option value="([^"]+)">[^<]+</option>', page[page.index('id="ssMethod"'):page.index('id="ssMethod"') + 700])[:5] == methods
 
 removed = (

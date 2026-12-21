@@ -24,6 +24,7 @@
         <button class="protocol active" type="button" data-proto="vless">VLESS Reality<small>Vision + Reality</small></button>
         <button class="protocol" type="button" data-proto="shadowsocks">Shadowsocks<small>多种现代加密方式</small></button>
         <button class="protocol" type="button" data-proto="socks">SOCKS<small>账号密码代理</small></button>
+        <button class="protocol" type="button" data-proto="tsubasa">Tsubasa + Reality<small>抗丢包隧道叠加</small></button>
       </div>
       <form id="createForm">
         <input type="hidden" id="protocol" value="vless">
@@ -48,6 +49,7 @@
             <small id="ssMethodHelp">SS-2022 需要 Base64 编码、解码后恰好 16 字节的密钥。</small>
           </label>
           <label class="ss-field" hidden>密钥 / 密码<input id="ssPassword" placeholder="留空自动生成 16 字节 Base64 密钥"></label>
+          <label class="tsubasa-field" hidden>Tsubasa 密码<input id="tsubasaPassword" placeholder="留空自动生成"><small>客户端先用 yamabiko / TsuXray 连 Tsubasa 隧道，再用生成的节点链接；叠加协议暂不支持设备数限制，iOS 暂无 Tsubasa 客户端。</small></label>
           <label class="vless-field">伪装目标
             <select id="realityPreset">
               <option value="custom">自定义域名</option>

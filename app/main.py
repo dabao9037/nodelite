@@ -45,6 +45,19 @@ NATIVE_XRAY_BIN = NODELITE_HOME / "bin/xray"
 NATIVE_NETGUARD_BIN = NODELITE_HOME / "bin/nodelite-netguard"
 NATIVE_NETGUARD_SOCKET = Path(os.getenv("NETGUARD_SOCKET", "/run/nodelite/netguard.sock"))
 NETGUARD_DB_PATH = Path(os.getenv("NETGUARD_DB_PATH", "/var/lib/nodelite/netguard.db"))
+TSUBASA_SERVICE = "nodelite-tsubasa.service"
+NATIVE_TSUBASA_BIN = NODELITE_HOME / "bin/tsubasa-tun"
+TSUBASA_DIR = Path(os.getenv("TSUBASA_DIR", str(NODELITE_HOME / "tsubasa") if RUNTIME_BACKEND == "native" else "/tsubasa"))
+TSUBASA_EXIT_PATH = TSUBASA_DIR / "exit.toml"
+TSUBASA_PEERS_PATH = TSUBASA_DIR / "peers.toml"
+# Tsubasa + REALITY 叠加：一个 tsubasa-tun 网关服务全部叠加节点（peers.toml
+# 里每节点一个密码 + 一个隧道地址），内层 REALITY 入站只监听隧道网关地址，
+# 客户端先连隧道、再用节点链接。网关本身不做 NAT 出口，出口仍走 Xray。
+TSUBASA_TUN_ADDR = "10.9.0.1"
+TSUBASA_TUN_CIDR = "10.9.0.1/24"
+TSUBASA_LISTEN = ":15300-15307"
+TSUBASA_CLIENT_PORT = 15300
+TSUBASA_MAX_CLIENTS = 64
 NETGUARD_REQUIRED = os.getenv("NETGUARD_REQUIRED", "1") != "0"
 ADMIN_USER = os.getenv("ADMIN_USER", "admin")
 ADMIN_CREDENTIAL = os.getenv("ADMIN_" + "PASSWORD", "")
@@ -130,6 +143,7 @@ RUNTIME_DIRTY = False
 LAST_SERVICE_STATUSES = {
     "xray": "starting",
     "netguard": "starting" if NETGUARD_REQUIRED else "disabled",
+    "tsubasa": "starting" if RUNTIME_BACKEND == "native" else "disabled",
 }
 
 
@@ -660,7 +674,7 @@ def _run_native(command: list[str], *, failure_status: int = 500) -> str:
 
 
 def _systemctl(action: str, service: str, *, failure_status: int = 500) -> str:
-    if action not in {"is-active", "restart", "reset-failed"} or service not in {XRAY_SERVICE, NETGUARD_SERVICE}:
+    if action not in {"is-active", "restart", "reset-failed"} or service not in {XRAY_SERVICE, NETGUARD_SERVICE, TSUBASA_SERVICE}:
         raise RuntimeError("refusing non-whitelisted systemctl operation")
     if action == "restart":
         # Clear any accumulated start-limit counter first. Otherwise a service
@@ -702,6 +716,7 @@ def runtime_service_statuses() -> dict[str, str]:
         return {
             "xray": native_service_status(XRAY_SERVICE),
             "netguard": "disabled" if not NETGUARD_REQUIRED else native_service_status(NETGUARD_SERVICE),
+            "tsubasa": native_service_status(TSUBASA_SERVICE) if NATIVE_TSUBASA_BIN.exists() else "disabled",
         }
     statuses = {"xray": "unavailable", "netguard": "disabled" if not NETGUARD_REQUIRED else "unavailable"}
     for key, name in (("xray", XRAY_CONTAINER), ("netguard", NETGUARD_CONTAINER)):
@@ -726,12 +741,14 @@ def refresh_runtime_service_statuses() -> dict[str, str]:
         return dict(LAST_SERVICE_STATUSES)
 
 
-def mark_runtime_service_statuses(*, xray: str | None = None, netguard: str | None = None):
+def mark_runtime_service_statuses(*, xray: str | None = None, netguard: str | None = None, tsubasa: str | None = None):
     with TELEMETRY_LOCK:
         if xray is not None:
             LAST_SERVICE_STATUSES["xray"] = xray
         if netguard is not None:
             LAST_SERVICE_STATUSES["netguard"] = netguard
+        if tsubasa is not None:
+            LAST_SERVICE_STATUSES["tsubasa"] = tsubasa
 
 
 def docker_client():
@@ -933,9 +950,10 @@ def inbound(row):
     cfg = json.loads(row["config"])
     item = {
         "tag": f"node-{row['id']}",
-        "listen": "0.0.0.0",
+        # 叠加节点的 REALITY 入站只在隧道内可达，不直接暴露在公网。
+        "listen": TSUBASA_TUN_ADDR if row["protocol"] == "tsubasa" else "0.0.0.0",
         "port": row["port"],
-        "protocol": row["protocol"],
+        "protocol": "vless" if row["protocol"] == "tsubasa" else row["protocol"],
     }
     if row["protocol"] == "socks":
         item["settings"] = {
@@ -1059,6 +1077,99 @@ def write_config(rows=None):
     except BaseException:
         temp.unlink(missing_ok=True)
         raise
+
+
+def _write_text_atomic(path: Path, text: str, mode: int = 0o600):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle, temp_name = tempfile.mkstemp(
+        dir=str(path.parent), prefix=f"{path.name}.", suffix=".tmp"
+    )
+    temp = Path(temp_name)
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as stream:
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.chmod(temp, mode)
+        temp.replace(path)
+    except BaseException:
+        temp.unlink(missing_ok=True)
+        raise
+
+
+def _toml_escape(value: str) -> str:
+    return value.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def tsubasa_active_rows(rows, now: int | None = None):
+    now = now if now is not None else int(time.time())
+    return [
+        row for row in rows
+        if row["protocol"] == "tsubasa" and row["enabled"] and not is_expired(row, now)
+    ]
+
+
+def render_tsubasa_exit() -> str:
+    return (
+        "# 由 NodeLite 面板生成，请勿手动修改。\n"
+        'mode = "server"\n'
+        f'listen = "{TSUBASA_LISTEN}"\n'
+        f'tun-addr = "{TSUBASA_TUN_CIDR}"\n'
+        "streams = true\n"
+        "fec = true\n"
+        "obfs = true\n"
+        "multi = true\n"
+        f'peers = "{TSUBASA_PEERS_PATH}"\n'
+    )
+
+
+def render_tsubasa_peers(rows, now: int | None = None) -> str:
+    lines = ["# 由 NodeLite 面板生成，请勿手动修改。每个叠加节点一段。"]
+    for row in tsubasa_active_rows(rows, now):
+        cfg = json.loads(row["config"])
+        lines += [
+            "",
+            f"[node-{row['id']}]",
+            f'password = "{_toml_escape(str(cfg["tsubasa_password"]))}"',
+            f'ips = ["{cfg["tun_ip"]}"]',
+        ]
+    return "\n".join(lines) + "\n"
+
+
+def _tsubasa_managed(rows) -> bool:
+    # 没有叠加节点、也没生成过配置的机器完全不碰 tsubasa：旧版本装的机器
+    # 没有 nodelite-tsubasa.service，误重启会让所有节点的重建一起失败。
+    if RUNTIME_BACKEND != "native":
+        return False
+    return any(row["protocol"] == "tsubasa" for row in rows) or TSUBASA_EXIT_PATH.exists()
+
+
+def write_tsubasa_configs(rows) -> bool:
+    """Render the tsubasa gateway configs; return True when content changed."""
+    changed = False
+    for path, text in (
+        (TSUBASA_EXIT_PATH, render_tsubasa_exit()),
+        (TSUBASA_PEERS_PATH, render_tsubasa_peers(rows)),
+    ):
+        old = path.read_text(encoding="utf-8") if path.exists() else None
+        if old != text:
+            _write_text_atomic(path, text)
+            changed = True
+    return changed
+
+
+def allocate_tun_ip(conn) -> str:
+    used = set()
+    for (config_text,) in conn.execute("SELECT config FROM nodes WHERE protocol='tsubasa'"):
+        try:
+            used.add(json.loads(config_text).get("tun_ip"))
+        except (ValueError, AttributeError):
+            pass
+    for host in range(2, 2 + TSUBASA_MAX_CLIENTS):
+        candidate = f"10.9.0.{host}"
+        if candidate not in used:
+            return candidate
+    raise HTTPException(422, f"Tsubasa 叠加节点已达上限（{TSUBASA_MAX_CLIENTS} 个）")
 
 
 def parse_xray_stats(payload: str | dict) -> dict[int, dict[str, int]]:
@@ -1217,6 +1328,14 @@ def rebuild():
             rows = current_rows()
             old = XRAY_CONFIG_PATH.read_bytes() if XRAY_CONFIG_PATH.exists() else None
             write_config(rows)
+            tsubasa_old: dict[Path, bytes | None] = {}
+            tsubasa_changed = False
+            if _tsubasa_managed(rows):
+                for tsubasa_path in (TSUBASA_EXIT_PATH, TSUBASA_PEERS_PATH):
+                    tsubasa_old[tsubasa_path] = (
+                        tsubasa_path.read_bytes() if tsubasa_path.exists() else None
+                    )
+                tsubasa_changed = write_tsubasa_configs(rows)
             raw_snapshot = {
                 row["id"]: (
                     int(row["traffic_uplink_raw"]), int(row["traffic_downlink_raw"]),
@@ -1236,12 +1355,26 @@ def rebuild():
                 if check.exit_code:
                     raise HTTPException(422, check.output.decode(errors="replace"))
                 container.restart(timeout=15)
+            if tsubasa_changed:
+                _systemctl("restart", TSUBASA_SERVICE)
+                mark_runtime_service_statuses(tsubasa="running")
             mark_runtime_service_statuses(xray="running")
         except Exception:
             if old is not None:
                 XRAY_CONFIG_PATH.write_bytes(old)
             else:
                 XRAY_CONFIG_PATH.unlink(missing_ok=True)
+            for tsubasa_path, tsubasa_bytes in tsubasa_old.items():
+                if tsubasa_bytes is not None:
+                    tsubasa_path.write_bytes(tsubasa_bytes)
+                else:
+                    tsubasa_path.unlink(missing_ok=True)
+            if tsubasa_changed:
+                try:
+                    _systemctl("restart", TSUBASA_SERVICE)
+                except Exception:
+                    pass
+                mark_runtime_service_statuses(tsubasa="unavailable")
             mark_runtime_service_statuses(xray="unavailable")
             RUNTIME_DIRTY = True
             raise
@@ -1449,6 +1582,11 @@ def link_for(row, host: str | None = None):
         userinfo = f"{config_shadowsocks_method(cfg)}:{cfg['password']}"
         auth = base64.urlsafe_b64encode(userinfo.encode()).decode().rstrip("=")
         return f"ss://{auth}@{host}:{port}#{name}"
+    if row["protocol"] == "tsubasa":
+        # 内层 REALITY 只在隧道内可达：链接指向隧道网关地址，客户端先连
+        # Tsubasa 隧道（见 serial 的 tsubasa 字段）再用这条链接。
+        host = TSUBASA_TUN_ADDR
+        port = int(row["port"])
     query = urlencode(
         {
             "type": REALITY_NETWORK,
@@ -1464,6 +1602,31 @@ def link_for(row, host: str | None = None):
     return f"vless://{cfg['uuid']}@{host}:{port}?{query}#{name}"
 
 
+def tsubasa_client_info(row, host: str | None = None) -> dict:
+    cfg = json.loads(row["config"])
+    server = node_host(row, host)
+    tun_ip = str(cfg.get("tun_ip", ""))
+    password = str(cfg.get("tsubasa_password", ""))
+    snippet = (
+        f'password = "{password}"\n'
+        f'exits = ["nodelite={server}:{TSUBASA_CLIENT_PORT}"]\n'
+        f'tun-addr = "{tun_ip}/24"\n'
+        "\n"
+        "[fec]\n"
+        "enabled = true\n"
+        "\n"
+        "[obfs]\n"
+        "enabled = true\n"
+    )
+    return {
+        "password": password,
+        "tun_ip": tun_ip,
+        "server": server,
+        "listen_port": TSUBASA_CLIENT_PORT,
+        "yamabiko": snippet,
+    }
+
+
 def serial(row, host: str | None = None):
     cfg = json.loads(row["config"])
     if row["protocol"] == "shadowsocks":
@@ -1471,7 +1634,7 @@ def serial(row, host: str | None = None):
     with TELEMETRY_LOCK:
         telemetry = TELEMETRY.get(row["id"])
     telemetry = telemetry or _telemetry_for_row(row, time.time(), 0)
-    return {
+    result = {
         "id": row["id"],
         "name": row["name"],
         "protocol": row["protocol"],
@@ -1491,6 +1654,9 @@ def serial(row, host: str | None = None):
         "sub_qr": f"api/nodes/{row['id']}/sub/qr",
         **telemetry,
     }
+    if row["protocol"] == "tsubasa":
+        result["tsubasa"] = tsubasa_client_info(row, host)
+    return result
 
 
 def request_app_path(request: Request):
@@ -1727,7 +1893,7 @@ def reality_targets(_=Depends(require_admin)):
 @app.post("/api/nodes", status_code=201)
 def create(payload: NodeInput, request: Request, _=Depends(require_admin)):
     protocol = payload.protocol.lower().strip()
-    if protocol not in {"socks", "shadowsocks", "vless"}:
+    if protocol not in {"socks", "shadowsocks", "vless", "tsubasa"}:
         raise HTTPException(422, "不支持的协议")
     name = payload.name.strip()
     if not name:
@@ -1753,10 +1919,20 @@ def create(payload: NodeInput, request: Request, _=Depends(require_admin)):
             "uuid": str(uuid.uuid4()), "private_key": private_key, "public_key": public_key,
             "short_id": secrets.token_hex(4), "server_name": server_name, "destination": destination,
         }
+    if protocol == "tsubasa":
+        if RUNTIME_BACKEND != "native":
+            raise HTTPException(422, "Tsubasa + REALITY 叠加协议仅支持原生模式安装")
+        if not NATIVE_TSUBASA_BIN.exists():
+            raise HTTPException(422, "服务器未安装 Tsubasa 组件，请先升级到带 Tsubasa 的 NodeLite 版本")
+        cfg["tsubasa_password"] = payload.password or secrets.token_urlsafe(18)
     requested_device_limit = payload.requested_device_limit()
     max_devices = None if requested_device_limit is ... else requested_device_limit
+    if protocol == "tsubasa" and max_devices is not None:
+        raise HTTPException(422, "Tsubasa + REALITY 叠加协议暂不支持设备数限制")
     with STATE_LOCK, closing(connect_db()) as conn:
         try:
+            if protocol == "tsubasa":
+                cfg["tun_ip"] = allocate_tun_ip(conn)
             cursor = conn.execute(
                 """INSERT INTO nodes(name, protocol, port, config, created_at, expires_at,
                    max_connections, max_devices, traffic_limit_mb, sub_token, egress_ip,
@@ -1823,6 +1999,8 @@ def update(node_id: int, payload: NodeUpdate, request: Request, _=Depends(requir
             if traffic_limit_mb is None or used < traffic_limit_mb * MIB:
                 enabled = 1
                 disabled_reason = None
+        if old["protocol"] == "tsubasa" and max_devices is not None:
+            raise HTTPException(422, "Tsubasa + REALITY 叠加协议暂不支持设备数限制")
         conn.execute(
             """UPDATE nodes SET name=?, expires_at=?, max_devices=?, traffic_limit_mb=?,
                egress_ip=?, advertised_host=?, advertised_port=?, enabled=?, disabled_reason=?
@@ -2161,7 +2339,9 @@ def _yaml_value(value) -> str:
 
 def clash_config(rows, host: str | None = None) -> str:
     """Complete mihomo config. Proxies are JSON-style flow mappings (valid YAML)."""
-    proxies = [clash_proxy(row, host) for row in rows]
+    # 叠加节点是 Tsubasa 隧道 + 内层 REALITY 的链式结构，mihomo 格式表达不了，
+    # 不生成假的直连节点（其 REALITY 入站根本不在公网监听）。
+    proxies = [clash_proxy(row, host) for row in rows if row["protocol"] != "tsubasa"]
     lines = [
         "# NodeLite subscription (mihomo / Clash Meta)",
         "mixed-port: 7890",
@@ -2209,7 +2389,8 @@ def singbox_outbound(row, host: str | None = None) -> dict:
 
 def singbox_config(rows, host: str | None = None) -> str:
     """sing-box 1.11+ profile: TUN + local mixed inbound, selector, direct."""
-    outbounds = [singbox_outbound(row, host) for row in rows]
+    # 同 clash_config：叠加节点不进 sing-box 订阅。
+    outbounds = [singbox_outbound(row, host) for row in rows if row["protocol"] != "tsubasa"]
     tags = [item["tag"] for item in outbounds]
     config = {
         "log": {"level": "info"},

@@ -4,6 +4,7 @@ set -Eeuo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ARCH="${1:-amd64}"
 XRAY_VERSION="26.6.27"
+TSUBASA_VERSION="300.07"
 PYTHON="${PYTHON:-python3}"
 BUILD="$ROOT/build/native-$ARCH"
 PYI_DIST="$BUILD/pyinstaller-dist"
@@ -15,6 +16,13 @@ case "$ARCH" in
   amd64) XRAY_ARCH=64 ;;
   arm64) XRAY_ARCH=arm64-v8a ;;
   *) echo "unsupported architecture: $ARCH" >&2; exit 64 ;;
+esac
+
+# Tsubasa 官方 SHA256SUMS-300.07 里的值，写死在脚本里做供应链校验，
+# 不跟浮动的上游校验文件走（与 Xray 固定版本同理）。
+case "$ARCH" in
+  amd64) TSUBASA_SHA256="e6cb9208af527d92427e191ebe1df085b7d8a20bbc3aaba981dbc5d6656bd20b" ;;
+  arm64) TSUBASA_SHA256="7e025ec3ddf5ccf9955cc17d7ee2bda0b3b22396b7705a292f8eaee4d7f54db8" ;;
 esac
 
 command -v "$PYTHON" >/dev/null 2>&1 || { echo "$PYTHON is required" >&2; exit 1; }
@@ -73,6 +81,28 @@ download_xray() {
     -H 'Accept: application/octet-stream' "$api_url" -o "$BUILD/xray.zip"
 }
 
+download_tsubasa() {
+  local asset="tsubasa-${TSUBASA_VERSION}-linux-${ARCH}.tar.gz"
+  local direct="https://github.com/AFK-in-RL/tsubasa/releases/download/v${TSUBASA_VERSION}/$asset"
+  local payload id api_url
+  if curl -fL --retry 3 --retry-delay 2 \
+    --connect-timeout 15 --max-time 600 "$direct" -o "$BUILD/tsubasa.tar.gz"; then
+    return 0
+  fi
+  echo "Tsubasa direct download failed; retrying via GitHub API asset" >&2
+  payload="$(curl -fsSL --retry 3 --retry-delay 2 \
+    --connect-timeout 15 --max-time 60 \
+    -H 'Accept: application/vnd.github+json' \
+    "https://api.github.com/repos/AFK-in-RL/tsubasa/releases/tags/v${TSUBASA_VERSION}" 2>/dev/null || true)"
+  [[ -n "$payload" ]] || { echo "cannot read Tsubasa release metadata" >&2; return 1; }
+  id="$(printf '%s' "$payload" | grep -B40 -F "\"browser_download_url\": \"$direct\"" | sed -n 's/.*"id":[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n1)"
+  [[ "$id" =~ ^[0-9]+$ ]] || { echo "cannot resolve Tsubasa asset id" >&2; return 1; }
+  api_url="https://api.github.com/repos/AFK-in-RL/tsubasa/releases/assets/$id"
+  curl -fL --retry 3 --retry-delay 2 \
+    --connect-timeout 15 --max-time 600 \
+    -H 'Accept: application/octet-stream' "$api_url" -o "$BUILD/tsubasa.tar.gz"
+}
+
 download_xray
 "$PYTHON" - "$BUILD/xray.zip" "$PKG/bin" <<'PY'
 import pathlib, sys, zipfile
@@ -89,6 +119,14 @@ with zipfile.ZipFile(archive) as bundle:
 PY
 chmod 0755 "$PKG/bin/xray"
 chmod 0644 "$PKG/bin/geoip.dat" "$PKG/bin/geosite.dat"
+
+download_tsubasa
+printf '%s  %s\n' "$TSUBASA_SHA256" "$BUILD/tsubasa.tar.gz" | sha256sum -c - >/dev/null \
+  || { echo "Tsubasa 发行包 SHA256 校验失败" >&2; exit 70; }
+tar -xzf "$BUILD/tsubasa.tar.gz" -C "$BUILD" \
+  "tsubasa-${TSUBASA_VERSION}-linux-${ARCH}/tsubasa-tun"
+install -m 0755 "$BUILD/tsubasa-${TSUBASA_VERSION}-linux-${ARCH}/tsubasa-tun" "$PKG/bin/tsubasa-tun"
+printf '%s\n' "$TSUBASA_VERSION" > "$PKG/TSUBASA_VERSION"
 
 # 内置 dnsmasq：SVCB/HTTPS 过滤要 filter-rr（2.86+），Debian 11（2.85）、
 # CentOS 7（2.76）、CentOS Stream 8（2.79）的系统包都没有。静态 musl 二进制，
@@ -151,11 +189,12 @@ test -x "$PKG/bin/nodelite-panel"
 test -x "$PKG/bin/nodelite-gateway"
 test -x "$PKG/bin/nodelite-netguard"
 test -x "$PKG/bin/xray"
+test -x "$PKG/bin/tsubasa-tun"
 test -x "$PKG/bin/dnsmasq"
 test -x "$PKG/install.sh"
 test -s "$PKG/VERSION"
 test -s "$PKG/BUILD_COMMIT"
-for unit in panel gateway xray netguard; do test -s "$PKG/systemd/nodelite-$unit.service"; done
+for unit in panel gateway xray netguard tsubasa; do test -s "$PKG/systemd/nodelite-$unit.service"; done
 "$ROOT/scripts/verify-glibc-compat.sh" "$PKG" "${NODELITE_GLIBC_MAX:-2.17}"
 [[ "$(cat "$PKG/GLIBC_MAX")" != "0.0" ]] || { echo "GLIBC_MAX 测量失败" >&2; exit 69; }
 

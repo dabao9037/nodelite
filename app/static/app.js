@@ -20,7 +20,10 @@ async function api(path, options = {}) {
 }
 
 function protocolLabel(protocol) {
-  return protocol === 'socks' ? 'SOCKS' : protocol === 'shadowsocks' ? 'SHADOWSOCKS' : 'VLESS REALITY';
+  if (protocol === 'socks') return 'SOCKS';
+  if (protocol === 'shadowsocks') return 'SHADOWSOCKS';
+  if (protocol === 'tsubasa') return 'TSUBASA + REALITY';
+  return 'VLESS REALITY';
 }
 
 function bytes(value, rate = false) {
@@ -101,6 +104,13 @@ function render() {
         <progress class="traffic-progress" data-traffic-progress max="100" value="${Math.min(100, node.traffic_percent || 0)}" ${node.traffic_limit_bytes ? '' : 'hidden'}></progress>
       </div>
       <div class="link"><input readonly aria-label="${esc(node.name)} 分享链接" value="${esc(node.link)}"><button type="button" data-copy="${esc(node.link)}">复制</button></div>
+${node.protocol === 'tsubasa' && node.tsubasa ? `
+      <details class="advanced">
+        <summary>Tsubasa 客户端配置（先连隧道，再用上面的节点链接）</summary>
+        <pre class="tsubasa-snippet">${esc(node.tsubasa.yamabiko)}</pre>
+        <button type="button" data-copy="${esc(node.tsubasa.yamabiko)}">复制 yamabiko 配置</button>
+        <small>隧道地址 ${esc(node.tsubasa.tun_ip)} · 网关 ${esc(node.tsubasa.server)}:${node.tsubasa.listen_port}（UDP 15300-15307）</small>
+      </details>` : ''}
       <div class="sub">
         <label class="sub-label" for="sub-${node.id}">订阅链接</label>
         <div class="link"><input id="sub-${node.id}" readonly value="${esc(subUrl(node))}" aria-describedby="sub-hint-${node.id}"><button type="button" data-copy="${esc(subUrl(node))}" aria-label="复制 ${esc(node.name)} 订阅链接">复制</button></div>
@@ -320,7 +330,7 @@ function updateRealityPreset() {
   const custom = value === 'custom';
   document.querySelectorAll('.reality-custom-field').forEach(item => {
     item.dataset.customVisible = custom ? '1' : '0';
-    item.hidden = !custom || $('#protocol').value !== 'vless';
+    item.hidden = !custom || !['vless', 'tsubasa'].includes($('#protocol').value);
   });
   if (!custom) {
     $('#serverName').value = value;
@@ -336,8 +346,9 @@ document.querySelectorAll('.protocol').forEach(button => {
     $('#protocol').value = protocol;
     document.querySelectorAll('.socks-field').forEach(item => item.hidden = protocol !== 'socks');
     document.querySelectorAll('.ss-field').forEach(item => item.hidden = protocol !== 'shadowsocks');
-    document.querySelectorAll('.vless-field').forEach(item => item.hidden = protocol !== 'vless');
-    if (protocol === 'vless') updateRealityPreset();
+    document.querySelectorAll('.tsubasa-field').forEach(item => item.hidden = protocol !== 'tsubasa');
+    document.querySelectorAll('.vless-field').forEach(item => item.hidden = protocol !== 'vless' && protocol !== 'tsubasa');
+    if (protocol === 'vless' || protocol === 'tsubasa') updateRealityPreset();
     else document.querySelectorAll('.reality-custom-field').forEach(item => item.hidden = true);
   });
 });
@@ -376,6 +387,10 @@ $('#createForm').addEventListener('submit', async event => {
     } else if (protocol === 'shadowsocks') {
       body.method = $('#ssMethod').value;
       body.password = $('#ssPassword').value || null;
+    } else if (protocol === 'tsubasa') {
+      body.password = $('#tsubasaPassword').value || null;
+      body.server_name = $('#serverName').value;
+      body.destination = $('#destination').value;
     } else {
       body.server_name = $('#serverName').value;
       body.destination = $('#destination').value;

@@ -144,6 +144,15 @@ bash scripts/build-native-release-container.sh amd64
 
 构建脚本在 manylinux2014（GLIBC 2.17）容器中创建隔离 venv，安装 `requirements-native.txt` 和 PyInstaller，生成 three one-dir 应用，然后下载并嵌入 Xray 26.6.27。容器内用 python-build-standalone 的共享库版 Python（同样 2.17 基线），因为 manylinux2014 自带的 Python 是静态编译、PyInstaller 用不了。打包前会 strip 调试符号，并**实测**包内 ELF 所需的最低 GLIBC 写进 `GLIBC_MAX`（当前 2.17），安装器据此判断；目标服务器无需 Python、pip 或编译器。
 
+## Tsubasa + REALITY 叠加
+
+第四个协议（协议列表最后一项），为丢包严重的线路设计：客户端先连 Tsubasa 隧道（服务端 UDP 15300-15307，FEC 纠错 + obfs + streams），再在隧道内走一遍 VLESS+REALITY。内层 REALITY 入站只监听隧道网关地址 `10.9.0.1`，不直接暴露在公网；出口、流量统计、到期与流量上限都沿用 Xray 的现有机制。
+
+- 服务端是一个 `tsubasa-tun` 网关（`nodelite-tsubasa.service`）服务全部叠加节点，每节点一个独立密码和一个隧道地址（`10.9.0.2` 起，最多 64 个）。配置由面板生成在 `/opt/nodelite/tsubasa/`（`exit.toml` / `peers.toml`），节点增删改时自动重写，内容有变化才重启网关。没有叠加节点时该服务保持静默。
+- 客户端：桌面用 yamabiko（节点卡片里有现成的 yamabiko.toml 配置片段，复制即可），安卓可用 TsuXray；iOS 目前没有 Tsubasa 客户端。节点分享链接指向隧道地址，必须先连上隧道再使用。
+- 暂不支持设备数限制（创建时选了会直接报错）；clash / sing-box 订阅无法表达这种链式结构，不包含叠加节点，base64 订阅包含的是隧道内链接。
+- 仅支持原生模式。发行包内嵌 `tsubasa-tun` 300.07（固定版本，构建时做 SHA256 校验）。注意：Tsubasa 本体是 PolyForm Noncommercial 许可证，非商业使用免费，商业使用需要其作者授权。
+
 ## Reality 伪装目标
 
 内置目标继续遵循“小众境外网站优先”的筛选方向，按地区分组，每个地区提供两个候选：

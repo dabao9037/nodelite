@@ -788,7 +788,7 @@ validate_release_compatibility() {
   local release_dir="$1" expected_arch="$2" package_arch required_glibc host_glibc highest
   package_arch="$(cat "$release_dir/ARCH" 2>/dev/null || true)"
   [[ "$package_arch" == "$expected_arch" ]] || die "发行包架构不匹配：需要 ${expected_arch}，实际 ${package_arch:-未知}"
-  for item in bin/nodelite-panel bin/nodelite-gateway bin/nodelite-netguard bin/xray; do
+  for item in bin/nodelite-panel bin/nodelite-gateway bin/nodelite-netguard bin/xray bin/tsubasa-tun; do
     [[ -x "$release_dir/$item" ]] || die "发行包缺少可执行文件：$item"
   done
   required_glibc="$(cat "$release_dir/GLIBC_MAX" 2>/dev/null || true)"
@@ -977,7 +977,7 @@ stop_native_for_upgrade() {
   for unit in "${SERVICES[@]}"; do [[ -e "$SYSTEMD_DIR/$unit" ]] && found=1; done
   (( found == 1 )) || return 0
   info "停止现有 NodeLite 原生服务，准备平滑更新"
-  service_ctl stop nodelite-gateway.service nodelite-panel.service nodelite-xray.service nodelite-netguard.service || true
+  service_ctl stop nodelite-gateway.service nodelite-panel.service nodelite-xray.service nodelite-netguard.service nodelite-tsubasa.service || true
 }
 
 choose_internal_port() {
@@ -1096,6 +1096,9 @@ install_units() {
   done
   service_ctl daemon-reload
   service_ctl enable "${SERVICES[@]}"
+  # Tsubasa 网关不进 SERVICES 必活清单：没叠加节点时它靠 ConditionPathExists
+  # 保持静默；只 enable 保证重启后能被面板拉起，启动由面板 rebuild 负责。
+  service_ctl enable nodelite-tsubasa.service >/dev/null 2>&1 || true
 }
 
 service_states() {
@@ -1218,6 +1221,10 @@ install_or_update() {
 JSON
   fi
   install_units
+  # 升级时若已有叠加节点配置，顺手重启 Tsubasa 让它用上新二进制。
+  if [[ -s "$INSTALL_DIR/tsubasa/exit.toml" ]]; then
+    service_ctl restart nodelite-tsubasa.service >/dev/null 2>&1 || true
+  fi
   service_ctl restart nodelite-netguard.service nodelite-panel.service nodelite-xray.service nodelite-gateway.service
   wait_healthy
   svcb_enable || true
@@ -1452,6 +1459,8 @@ uninstall_nodelite() {
   require_native; local answer remove; read -r -p "输入 YES 确认卸载: " answer; [[ "$answer" == YES ]] || return; read -r -p "删除数据？[y/N]: " remove
   "$INSTALL_DIR/bin/nodelite-netguard" rollback >/dev/null 2>&1 || true
   service_ctl disable --now "${SERVICES[@]}" || true
+  service_ctl disable --now nodelite-tsubasa.service >/dev/null 2>&1 || true
+  rm -f "$SYSTEMD_DIR/nodelite-tsubasa.service"
   local shortcut unit_path; for shortcut in "$BIN_DIR/node" "$BIN_DIR/nodelite"; do grep -q 'NodeLite management shortcut' "$shortcut" 2>/dev/null && rm -f "$shortcut"; done
   for unit_path in "${SERVICES[@]}"; do rm -f "$SYSTEMD_DIR/$unit_path"; done
   service_ctl daemon-reload

@@ -8,7 +8,7 @@ GUARD="$ROOT/packaging/systemd/nodelite-netguard.service"
 fixture="$(mktemp -d)"
 trap 'rm -rf "$fixture"' EXIT
 mkdir -p "$fixture"/bin "$fixture"/config "$fixture"/data "$fixture"/xray-config
-for binary in nodelite-panel nodelite-netguard nodelite-gateway xray; do
+for binary in nodelite-panel nodelite-netguard nodelite-gateway xray tsubasa-tun; do
   printf '#!/bin/sh\nexit 0\n' >"$fixture/bin/$binary"
   chmod 0755 "$fixture/bin/$binary"
 done

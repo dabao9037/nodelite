@@ -59,7 +59,7 @@ TSUBASA_LISTEN = ":15300-15307"
 TSUBASA_CLIENT_PORT = 15300
 # look quic 伪装（代替 obfs，两端必须一致）：会话以 Chrome 的 QUIC 握手开场，
 # 探测网关端口的陌生流量被转给 look-site 的真站应答。
-TSUBASA_LOOK_SITE = os.getenv("TSUBASA_LOOK_SITE", "www.google.com:443")
+TSUBASA_LOOK_SITE = os.getenv("TSUBASA_LOOK_SITE", "www.microsoft.com:443")
 TSUBASA_LOOK_NAME = TSUBASA_LOOK_SITE.rsplit(":", 1)[0]
 TSUBASA_MAX_CLIENTS = 64
 NETGUARD_REQUIRED = os.getenv("NETGUARD_REQUIRED", "1") != "0"

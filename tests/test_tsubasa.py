@@ -83,7 +83,7 @@ def test_create_tsubasa_node_renders_gateway_configs(native_panel):
     assert 'tun-addr = "10.9.0.2/24"' in info["yamabiko"]
     # look quic 伪装两端一致：客户端片段带 look/look-name，且不再有 obfs 段
     assert 'look = "quic"' in info["yamabiko"]
-    assert 'look-name = "www.google.com"' in info["yamabiko"]
+    assert 'look-name = "www.microsoft.com"' in info["yamabiko"]
     assert "[obfs]" not in info["yamabiko"]
     # 网关配置已生成
     exit_toml = (home / "tsubasa" / "exit.toml").read_text(encoding="utf-8")
@@ -91,7 +91,7 @@ def test_create_tsubasa_node_renders_gateway_configs(native_panel):
     assert 'listen = ":15300-15307"' in exit_toml
     assert 'tun-addr = "10.9.0.1/24"' in exit_toml
     assert 'look = "quic"' in exit_toml
-    assert 'look-site = "www.google.com:443"' in exit_toml
+    assert 'look-site = "www.microsoft.com:443"' in exit_toml
     assert "obfs" not in exit_toml
     peers = (home / "tsubasa" / "peers.toml").read_text(encoding="utf-8")
     assert f"[node-{node['id']}]" in peers

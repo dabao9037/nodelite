@@ -1,6 +1,6 @@
 # NodeLite
 
-轻量级自托管代理节点面板，支持 SOCKS5、Shadowsocks 2022 和 VLESS REALITY。
+轻量级自托管代理节点面板，支持 SOCKS5、Shadowsocks 2022、VLESS REALITY 和 Tsubasa + VLESS REALITY 叠加。
 
 ## 默认：原生 systemd，无 Docker
 
